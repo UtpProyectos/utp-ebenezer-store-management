@@ -23,6 +23,9 @@ public interface SaleService {
     /** Edits and cancellations made on a day, newest first (CREATED entries are left out). */
     List<SaleHistoryResponse> findChanges(LocalDate date);
 
+    /** Edits and cancellations by the date of the change, both days included. */
+    List<SaleHistoryResponse> findChanges(LocalDate from, LocalDate to);
+
     /**
      * Corrects payment method and line quantities. Changed lines are reversed (REVERSAL) and allocated
      * again with FEFO; the sale becomes EDITED and an EDITED history entry keeps both versions.

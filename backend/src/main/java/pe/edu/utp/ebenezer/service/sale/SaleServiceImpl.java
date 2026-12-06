@@ -122,8 +122,17 @@ public class SaleServiceImpl implements SaleService {
     @Override
     @Transactional(readOnly = true)
     public List<SaleHistoryResponse> findChanges(LocalDate date) {
+        return findChanges(date, date);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<SaleHistoryResponse> findChanges(LocalDate from, LocalDate to) {
+        if (from.isAfter(to)) {
+            throw new BusinessException("The start date must not be after the end date");
+        }
         return saleHistoryRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanAndActionNotOrderByCreatedAtDesc(
-                        date.atStartOfDay(), date.plusDays(1).atStartOfDay(), SaleHistoryAction.CREATED).stream()
+                        from.atStartOfDay(), to.plusDays(1).atStartOfDay(), SaleHistoryAction.CREATED).stream()
                 .map(SaleMapper::toResponse)
                 .toList();
     }
