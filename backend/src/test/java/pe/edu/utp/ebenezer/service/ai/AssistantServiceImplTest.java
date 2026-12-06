@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -26,17 +27,21 @@ import pe.edu.utp.ebenezer.api.dto.ai.ChatRequest;
 import pe.edu.utp.ebenezer.api.dto.ai.ChatResponse;
 import pe.edu.utp.ebenezer.api.dto.inventory.ProductStockResponse;
 import pe.edu.utp.ebenezer.api.dto.inventory.StockStatus;
+import pe.edu.utp.ebenezer.api.dto.sale.SaleHistoryResponse;
 import pe.edu.utp.ebenezer.config.AiProperties;
 import pe.edu.utp.ebenezer.domain.entity.Role;
 import pe.edu.utp.ebenezer.domain.entity.User;
 import pe.edu.utp.ebenezer.domain.enums.RoleName;
+import pe.edu.utp.ebenezer.domain.enums.SaleHistoryAction;
 import pe.edu.utp.ebenezer.domain.enums.UnitType;
 import pe.edu.utp.ebenezer.security.CurrentUserProvider;
 import pe.edu.utp.ebenezer.service.ai.tool.AssistantToolRegistry;
 import pe.edu.utp.ebenezer.service.ai.tool.PurchasesBySupplierTool;
+import pe.edu.utp.ebenezer.service.ai.tool.SaleCancellationsTool;
 import pe.edu.utp.ebenezer.service.ai.tool.StockAlertsTool;
 import pe.edu.utp.ebenezer.service.inventory.InventoryService;
 import pe.edu.utp.ebenezer.service.purchase.PurchaseService;
+import pe.edu.utp.ebenezer.service.sale.SaleService;
 import tools.jackson.databind.json.JsonMapper;
 
 class AssistantServiceImplTest {
@@ -44,6 +49,7 @@ class AssistantServiceImplTest {
     private AiProvider aiProvider;
     private InventoryService inventoryService;
     private PurchaseService purchaseService;
+    private SaleService saleService;
     private AssistantServiceImpl assistantService;
     private final List<AiCompletionRequest> requests = new ArrayList<>();
 
@@ -52,11 +58,13 @@ class AssistantServiceImplTest {
         aiProvider = mock(AiProvider.class);
         inventoryService = mock(InventoryService.class);
         purchaseService = mock(PurchaseService.class);
+        saleService = mock(SaleService.class);
         CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
         when(currentUserProvider.getCurrentUser()).thenReturn(user(RoleName.CASHIER));
 
         AssistantToolRegistry registry = new AssistantToolRegistry(List.of(
-                new StockAlertsTool(inventoryService), new PurchasesBySupplierTool(purchaseService)));
+                new StockAlertsTool(inventoryService), new PurchasesBySupplierTool(purchaseService),
+                new SaleCancellationsTool(saleService)));
         AiProperties properties = new AiProperties(null, null, 25, 4, 700, 0.2);
         assistantService = new AssistantServiceImpl(aiProvider, registry, new AssistantPromptBuilder(),
                 currentUserProvider, properties, JsonMapper.builder().build());
@@ -88,6 +96,34 @@ class AssistantServiceImplTest {
     }
 
     @Test
+    void returnsTheCancellationActorAndExcludesEdits() {
+        LocalDate date = LocalDate.of(2026, 12, 5);
+        when(saleService.findChanges(date, date)).thenReturn(List.of(
+                new SaleHistoryResponse(2L, 42L, 3L, "Rosa Quispe", SaleHistoryAction.CANCELLED,
+                        null, null, "Venta duplicada", date.atTime(10, 30)),
+                new SaleHistoryResponse(1L, 42L, 2L, "Mario Ruiz", SaleHistoryAction.EDITED,
+                        null, null, "Cambio de pago", date.atTime(9, 15))));
+        when(aiProvider.complete(any())).thenAnswer(invocation -> {
+            requests.add(invocation.getArgument(0));
+            return requests.size() == 1
+                    ? new AiCompletion(null, List.of(new AiToolCall("call_1", "get_sale_cancellations",
+                            "{\"from\":\"2026-12-05\",\"to\":\"2026-12-05\"}")), "openai")
+                    : new AiCompletion("{\"headline\":\"Rosa Quispe anuló una venta.\"}", List.of(), "openai");
+        });
+
+        ChatResponse response = assistantService.chat(new ChatRequest("¿Quién eliminó una venta el 5/12/2026?", null));
+
+        assertThat(requests.getFirst().tools()).extracting("name").contains("get_sale_cancellations");
+        assertThat(requests.getLast().messages().getLast().content())
+                .contains("Rosa Quispe", "\"cancellationCount\":1").doesNotContain("Mario Ruiz");
+        assertThat(response.blocks()).singleElement().satisfies(block -> assertThat(block.items()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.label()).isEqualTo("Venta #42 · Rosa Quispe");
+                    assertThat(item.value()).contains("05/12/2026 10:30", "Venta duplicada");
+                }));
+    }
+
+    @Test
     void cashierCannotRunAdminToolEvenIfTheModelAsksForIt() {
         when(aiProvider.complete(any())).thenAnswer(invocation -> {
             requests.add(invocation.getArgument(0));
@@ -99,7 +135,8 @@ class AssistantServiceImplTest {
         ChatResponse response = assistantService.chat(new ChatRequest("¿A qué proveedor le compro más?", null));
 
         verify(purchaseService, never()).findByPeriod(any(), any());
-        assertThat(requests.getFirst().tools()).extracting("name").containsExactly("get_stock_alerts");
+        assertThat(requests.getFirst().tools()).extracting("name")
+                .containsExactly("get_sale_cancellations", "get_stock_alerts");
         assertThat(response.blocks()).isEmpty();
     }
 
