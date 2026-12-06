@@ -24,3 +24,4 @@ EXPOSE 8080
 
 # Size the heap from the container limit (Render instances have little RAM).
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
+#validacion que funcione
